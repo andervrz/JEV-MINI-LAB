@@ -31,6 +31,13 @@ BLOCKED_INTENTS = frozenset({"spam"})
 
 REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "30"))
 
+# --- Strict mode and extra gate settings ---
+# LOW_CONFIDENCE_THRESHOLD: intent confidence below this -> human review
+# KIMI_MIN_GAP_S: minimum seconds between Kimi calls (kimi-k3 limit: 3 RPM)
+LOW_CONFIDENCE_THRESHOLD = float(os.environ.get("LOW_CONFIDENCE_THRESHOLD", "0.5"))
+SPAM_BLOCK_CONFIDENCE = float(os.environ.get("SPAM_BLOCK_CONFIDENCE", "0.8"))
+KIMI_MIN_GAP_S = float(os.environ.get("KIMI_MIN_GAP_S", "21"))
+
 # --- Precios por 1M de tokens (para el reporte de ahorro; verificar vigencia) ---
 JEV_PRICE_INPUT_PER_1M = 0.042    # Jev cobra solo entrada; la salida es gratis
 KIMI_PRICE_INPUT_PER_1M = 3.00   # kimi-k3
@@ -50,3 +57,19 @@ def jev_mock_enabled() -> bool:
 
 def kimi_mock_enabled() -> bool:
     return FORCE_ALL_MOCK or _truthy("MOCK_KIMI") or not KIMI_API_KEY
+
+
+REQUIRE_APIS = _truthy("REQUIRE_APIS")
+
+
+def check_required_apis() -> None:
+    """With REQUIRE_APIS=1, stop if any API key is missing or a mock is forced."""
+    if not REQUIRE_APIS:
+        return
+    problems = []
+    if jev_mock_enabled():
+        problems.append("Jev (TYPESAFE_API_KEY missing or MOCK_JEV/MOCK_ALL set)")
+    if kimi_mock_enabled():
+        problems.append("Kimi (KIMI_API_KEY missing or MOCK_KIMI/MOCK_ALL set)")
+    if problems:
+        raise SystemExit("REQUIRE_APIS=1 but mock mode would be used for: " + "; ".join(problems))

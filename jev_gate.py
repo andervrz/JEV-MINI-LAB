@@ -89,9 +89,19 @@ QUESTIONS = {
 }
 
 
+_MOCK_WARNED = [False]
+
+
+def _warn_mock_once() -> None:
+    if not _MOCK_WARNED[0]:
+        _MOCK_WARNED[0] = True
+        print("\n*** JEV MOCK MODE: heuristic classifier, NOT the real Jev API ***\n")
+
+
 def evaluate_message(text: str) -> GateDecision:
     """Decide con Jev (o mock) el triage del mensaje. Nunca genera texto."""
     if config.jev_mock_enabled():
+        _warn_mock_once()
         return _mock_evaluate(text)
 
     payload = {
@@ -143,6 +153,26 @@ _AMBIG_MARKERS = ("no sé", "no se ", "quizás", "quizas", "tal vez", "ni idea")
 _SENSITIVE_RE = re.compile(r"(?i)(cambiar|actualizar)[\w\s]{0,25}(correo|contraseñ|datos|dirección)")
 _URGENCY_BOOST_RE = re.compile(r"(?i)(urgente|ahora|inmediat|emergenc|crític|ya pasaron)")
 
+_SPAM_RE = re.compile(
+    _SPAM_RE.pattern[:-1]
+    + r"|click here|you won|free money|work from home|crypto|lottery|prize|win\s*\$)"
+)
+_BILLING_WORDS += ("charged", "invoice", "refund", "payment", "card", "double", "billing")
+_SUPPORT_WORDS += ("help", "my order", "not working", "problem", "return", "complaint", "broken",
+                   "not arrived", "hasn't arrived", "where is")
+_ORDER_WORDS += ("to order", "to buy", "price", "how much", "cost", "in stock", "available",
+                 "do you have", "reserve", "delivery")
+_SPECIFIC_SUPPORT += ("not arrived", "hasn't arrived", "not working", "problem", "ticket",
+                      "my order", "return", "complaint", "broken")
+_AMBIG_MARKERS += ("i don't know", "maybe", "not sure", "no idea")
+_SENSITIVE_RE = re.compile(
+    r"(?i)(cambiar|actualizar|change|update)[\w\s]{0,25}"
+    r"(correo|contraseñ|datos|dirección|email|password|address|details)"
+)
+_URGENCY_BOOST_RE = re.compile(
+    r"(?i)(urgente|ahora|inmediat|emergenc|crític|ya pasaron|urgent|right now|asap|immediately|emergency|critical)"
+)
+
 
 def _h(text: str, salt: int = 0) -> int:
     return int(hashlib.md5(f"{salt}:{text}".encode()).hexdigest(), 16)
@@ -170,7 +200,7 @@ def _mock_evaluate(text: str) -> GateDecision:
             nh += 0.35
     if len(re.findall(r"\w+", t)) < 4:
         nh += 0.40                                        # demasiado corto/vago
-    clauses = [c for c in re.split(r"(?i)(?:\s+y\s+|\bademás\b|\btambién\b|\bpor cierto\b)", t) if c.strip()]
+    clauses = [c for c in re.split(r"(?i)(?:\s+y\s+|\s+and\s+|\bademás\b|\balso\b|\btambién\b|\bpor cierto\b|\bby the way\b)", t) if c.strip()]
     if len(clauses) >= 3:
         nh += 0.35                                        # varios temas en un mensaje
     if _SENSITIVE_RE.search(t):
