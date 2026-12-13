@@ -19,7 +19,7 @@ MAX_TOOL_ROUNDS = 3
 
 SYSTEM_PROMPT = (
     "Eres el asistente virtual de una tienda online venezolana. "
-    "Respondes en espanol, claro, corto y accionable (maximo 5 lineas). "
+    "Respondes en el mismo idioma en que escribe el cliente (espanol o ingles), claro, corto y accionable (maximo 5 lineas). "
     "Usa las herramientas disponibles para consultar catalogo y pedidos: "
     "nunca inventes precios, stock ni estados de pedido. "
     "Si la consulta escapa a las herramientas, dilo honestamente y deriva "
@@ -81,11 +81,24 @@ MOCK_TICKETS = {
 }
 
 
+_ALIASES = {
+    "Cafe Caracas Noir 1kg": "coffee",
+    "Cafe Caracas Noir 500g": "coffee",
+    "Queso de ano 500g": "cheese",
+    "Jamon endiablado 250g": "ham spread deviled",
+    "Cafetera greca 6 tazas": "coffee maker moka pot cups",
+}
+
+
+def _haystack(p: dict) -> str:
+    return (p["name"] + " " + _ALIASES.get(p["name"], "")).lower()
+
+
 def lookup_catalog(query: str) -> dict:
     tokens = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) > 2]
-    hits = [p for p in MOCK_CATALOG if all(tok in p["name"].lower() for tok in tokens)]
+    hits = [p for p in MOCK_CATALOG if all(tok in _haystack(p) for tok in tokens)]
     if not hits:
-        hits = [p for p in MOCK_CATALOG if any(tok in p["name"].lower() for tok in tokens)]
+        hits = [p for p in MOCK_CATALOG if any(tok in _haystack(p) for tok in tokens)]
     return {"results": hits[:5]} if hits else {"results": [], "note": "sin coincidencias en el catalogo"}
 
 
@@ -115,14 +128,14 @@ def handle_with_kimi(text: str, decision) -> dict:
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
-            "temperature": 0.3,
         }
-        resp = requests.post(
+        resp = _post_kimi(
             f"{config.KIMI_BASE_URL}/chat/completions",
             headers={"Authorization": f"Bearer {config.KIMI_API_KEY}"},
             json=payload,
             timeout=config.REQUEST_TIMEOUT,
         )
+        if not resp.ok: print(resp.status_code, resp.text)
         resp.raise_for_status()
         data = resp.json()
         msg = data["choices"][0]["message"]
@@ -167,37 +180,65 @@ _STOPWORDS = {
 }
 
 
+_STOPWORDS_EN = {
+    "i", "want", "to", "order", "kg", "kilo", "kilos", "of", "how", "much", "is", "it", "the",
+    "a", "an", "you", "do", "have", "in", "stock", "price", "cost", "does", "please", "can",
+    "get", "buy", "need", "there", "for", "and", "me", "my", "hi", "hello", "thanks",
+    "available", "reserve", "delivery",
+}
+_ES_RE = re.compile(
+    r"(?i)[áéíóúñ¿¡]|\b(hola|quiero|pedido|cuesta|cuanto|tienen|necesito|donde|cobraron|factura|gracias)\b"
+)
+
+
+def _looks_spanish(text: str) -> bool:
+    return bool(_ES_RE.search(text))
+
+
 def _mock_handle(text: str, decision) -> dict:
     intent = decision.intent
+    es = _looks_spanish(text)
     if intent == "order":
-        tokens = [w for w in re.findall(r"[a-z0-9áéíóúñü]+", text.lower()) if w not in _STOPWORDS]
+        stop = _STOPWORDS | _STOPWORDS_EN
+        tokens = [w for w in re.findall(r"[a-z0-9áéíóúñü]+", text.lower()) if w not in stop]
         result = lookup_catalog(" ".join(tokens))
         if result["results"]:
             lines = "; ".join(
                 f'{p["name"]}: ${p["price_usd"]:.2f} (stock {p["stock"]})' for p in result["results"]
             )
-            reply = f"Esto encontre en el catalogo: {lines}. Cuantos unidades quieres?"
+            reply = (f"Esto encontre en el catalogo: {lines}. Cuantas unidades quieres?" if es
+                     else f"Here is what I found in the catalog: {lines}. How many units do you need?")
         else:
-            reply = "No encontre ese producto en el catalogo. Un agente puede confirmarte disponibilidad."
+            reply = ("No encontre ese producto en el catalogo. Un agente puede confirmarte disponibilidad." if es
+                     else "I could not find that product in the catalog. An agent can confirm availability.")
     elif intent == "support":
         m = re.search(r"#?([A-Za-z]?-?\d{3,})", text)
         if m:
-            info = check_ticket_status(m.group(1))
+            tid = m.group(1)
+            info = check_ticket_status(tid)
             if "error" in info:
-                reply = f"No encuentro el pedido {m.group(1)} en el sistema. Verifica el numero o te derivo con un agente."
+                reply = (f"No encuentro el pedido {tid} en el sistema. Verifica el numero o te derivo con un agente." if es
+                         else f"I cannot find order {tid} in the system. Please check the number or I will hand you to an agent.")
             elif info["status"] == "en transito":
-                reply = f'Tu pedido esta en transito con {info["carrier"]}, llega en ~{info["eta_days"]} dias ({info["items"]} articulos).'
+                reply = (f'Tu pedido esta en transito con {info["carrier"]}, llega en ~{info["eta_days"]} dias ({info["items"]} articulos).' if es
+                         else f'Your order is in transit with {info["carrier"]}, arriving in ~{info["eta_days"]} days ({info["items"]} items).')
             elif info["status"] == "entregado":
-                reply = f'Ese pedido fue entregado el {info["delivered_on"]}. Si no lo recibiste, abro un reclamo ahora mismo.'
+                reply = (f'Ese pedido fue entregado el {info["delivered_on"]}. Si no lo recibiste, abro un reclamo ahora mismo.' if es
+                         else f'That order was delivered on {info["delivered_on"]}. If you did not receive it, I will open a claim right now.')
             else:
-                reply = f'Tu pedido esta en preparacion, sale en ~{info["eta_days"]} dias.'
+                reply = (f'Tu pedido esta en preparacion, sale en ~{info["eta_days"]} dias.' if es
+                         else f'Your order is being prepared and ships in ~{info["eta_days"]} days.')
         else:
-            reply = "Para revisar tu caso necesito el numero de pedido o ticket (ej. #4821)."
+            reply = ("Para revisar tu caso necesito el numero de pedido o ticket (ej. #4821)." if es
+                     else "To check your case I need the order or ticket number (e.g. #4821).")
     elif intent == "billing":
         reply = ("Registre tu caso de cobro con prioridad alta. Lo escalare con un agente para "
-                 "verificar el reembolso y te confirmo por correo hoy mismo.")
+                 "verificar el reembolso y te confirmo por correo hoy mismo." if es
+                 else "I logged your billing case as high priority. I will escalate it to an agent "
+                      "to verify the refund and confirm by email today.")
     else:
-        reply = "Puedo ayudarte con pedidos, catalogo y estados de tickets. Para lo demas te derivo con un agente."
+        reply = ("Puedo ayudarte con pedidos, catalogo y estados de tickets. Para lo demas te derivo con un agente." if es
+                 else "I can help with orders, the catalog and ticket status. For anything else I will hand you to an agent.")
 
     latency = 900 + (_h(text, salt=7) % 601)  # 900-1500 ms simulados
     usage = {
@@ -205,3 +246,29 @@ def _mock_handle(text: str, decision) -> dict:
         "completion_tokens": 100 + (_h(text, salt=8) % 41),
     }
     return {"reply": reply, "usage": usage, "latency_ms": float(latency), "mock": True}
+
+
+# --- Throttle + reintento para el limite de 3 RPM de kimi-k3 ---
+_LAST_CALL = [0.0]
+_MIN_GAP_S = config.KIMI_MIN_GAP_S
+
+
+def _post_kimi(url, **kwargs):
+    for attempt in range(4):
+        wait = _MIN_GAP_S - (time.time() - _LAST_CALL[0])
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_CALL[0] = time.time()
+        try:
+            resp = requests.post(url, **kwargs)
+        except requests.exceptions.RequestException as exc:
+            print(f"  [network error: {type(exc).__name__}, retry {attempt + 1}/3 in 10s]")
+            if attempt == 3:
+                raise
+            time.sleep(10)
+            continue
+        if resp.status_code != 429:
+            return resp
+        print(f"  [429 rate limit, reintento {attempt + 1}/3 en 30s]")
+        time.sleep(30)
+    return resp
